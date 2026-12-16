@@ -191,5 +191,5 @@
 
 适用于 AstrBot 4.29.4 至 4.x 的内置智能体运行器。指引支持简体中文与英语，BrowserKit 的工具说明语言可在其自身配置中选择。
 
-作者 蓝皮机Golem, GPT-6.2 Astra  
+作者 蓝皮机Golem, GPT-6.3 Astra  
 许可证 [GNU AGPL v3](LICENSE)
