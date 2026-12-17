@@ -250,8 +250,6 @@ class DelegatedTool(FunctionTool):
         job = self.job
         g = self.grant
         event = context.context.event
-        if job.calls >= s["max_plugin_calls"]:
-            return msg(s, "tools_done")
         if (
             job.state != "running"
             or self.desk.closed

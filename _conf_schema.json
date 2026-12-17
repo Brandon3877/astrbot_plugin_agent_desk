@@ -214,17 +214,6 @@
       "step": 1
     }
   },
-  "messages_per_side": {
-    "type": "int",
-    "description": "每项任务单方消息上限 / Messages per side per job",
-    "default": 8,
-    "hint": "主模型和子智能体分别计数。保留回答已提出问题的机会。双方通信可能增加模型调用。Each side has a separate allowance. Replies to outstanding questions are always allowed. Exchanges can add model calls.",
-    "slider": {
-      "min": 1,
-      "max": 24,
-      "step": 1
-    }
-  },
   "per_turn": {
     "type": "int",
     "description": "每条消息的委派上限 / Tasks per incoming message",
@@ -265,17 +254,6 @@
       "prefer",
       "optional"
     ]
-  },
-  "max_plugin_calls": {
-    "type": "int",
-    "description": "每项任务的插件工具调用上限 / Plugin tool calls per task",
-    "default": 16,
-    "hint": "同一任务的所有插件合计，内置搜索单独计算。Shared by selected plugins within one task. Built-in searches are counted separately.",
-    "slider": {
-      "min": 1,
-      "max": 64,
-      "step": 1
-    }
   },
   "max_searches": {
     "type": "int",

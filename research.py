@@ -14,7 +14,7 @@ from astrbot.core.agent.tool import ToolSet
 from astrbot.core.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
 
 from .delegation import JobFailure, browser_for, delegate_tools, worker_run
-from .dialogue import converse
+from .dialogue import run_worker
 from .language import msg, worker_prompt
 
 
@@ -230,32 +230,11 @@ async def work(desk, event, job, profile, brief, search, grants):
         tools.append(lookup)
     if tools or job.dialogue:
         job.phase = "planning" if tools else "thinking"
-        steps = (s["max_searches"] if profile.web else 0) + (
-            s["max_plugin_calls"] if grants else 0
-        )
         async with worker_run(event, brief, bk) as child:
             timeout = min(s["task_timeout"], 90) if grants else 32
-            if job.dialogue:
-                reply = await converse(
-                    desk,
-                    child,
-                    job,
-                    profile,
-                    brief,
-                    args["system_prompt"],
-                    tools,
-                    steps,
-                    timeout,
-                )
-            else:
-                reply = await desk.context.tool_loop_agent(
-                    event=child,
-                    tools=ToolSet(tools),
-                    max_steps=steps + 1,
-                    tool_call_timeout=timeout,
-                    stream=False,
-                    **args,
-                )
+            reply = await run_worker(
+                desk, child, job, profile, brief, args["system_prompt"], tools, timeout
+            )
         urls = lookup.urls if profile.web else []
     else:
         job.phase = "thinking"

@@ -443,7 +443,6 @@ class Main(Star):
                         public(s, p, choices(self, event, turn, p), detail=True)
                         for p in profiles
                     ],
-                    max_plugin_calls=s["max_plugin_calls"],
                     recent=recent,
                     remaining_this_message=max(0, s["per_turn"] - len(turn.starts)),
                     parallel_user=s["parallel_user"],

@@ -56,8 +56,7 @@ class Dialogue:
         self.pending = None  # worker asks parent
         self.asked = None  # parent asks worker
         self.delivered = 0
-        self.sent = 0
-        self.read = 0
+        self.last_worker_message = None
         self.sequence = 0
         self.incoming = asyncio.Event()
         self.notice = notice if notice is not None else JobNotice()
@@ -67,6 +66,7 @@ class Dialogue:
     def close(self):
         self.sealed = True
         self.inbox.clear()
+        self.last_worker_message = None
         self.notice.set()
         self.incoming.set()
 
@@ -88,12 +88,6 @@ class Dialogue:
             raise JobFailure("no_question")
         if kind == "question" and self.asked:
             raise JobFailure("already_asked")
-        # A reply to an existing question always has room.
-        limit = self.settings["messages_per_side"]
-        if kind != "answer" and (
-            self.sent >= limit or (kind == "question" and len(self.outbox) >= limit)
-        ):
-            raise JobFailure("message_cap")
         if self.inbox and (self.inbox[-1]["kind"], self.inbox[-1]["message"]) == (
             kind,
             text,
@@ -105,7 +99,6 @@ class Dialogue:
             self.wait_until = None
         if kind == "question":
             self.asked = item
-        self.sent += 1
         self.inbox.append(item)
         self.incoming.set()
         return item["id"]
@@ -139,11 +132,6 @@ class Dialogue:
             raise JobFailure("already_asked")
         if self.redirect:
             return msg(self.settings, "redirect")
-        limit = self.settings["messages_per_side"]
-        if kind != "answer" and (
-            len(self.outbox) >= limit or (kind == "question" and self.sent >= limit)
-        ):
-            raise JobFailure("message_cap")
         item = self._make(kind, text, self.asked if kind == "answer" else None)
         if kind == "question":
             self.pending = item
@@ -163,24 +151,27 @@ class Dialogue:
 
     def view(self, summary=False):
         info = {"messaging": not self.sealed}
-        if len(self.outbox) > self.read:
-            info["unread"] = len(self.outbox) - self.read
+        if self.outbox:
+            info["unread"] = len(self.outbox)
         if self.pending:
             info["worker_question_id"] = self.pending["id"]
         if summary:
             return info
-        if self.sent:
+        if self.delivered or self.inbox:
             info["delivered_through"] = self.delivered
             if self.inbox:
                 info["queued"] = len(self.inbox)
         if self.asked and not self.sealed:
             info["awaiting_reply_to"] = self.asked["id"]
-        new = self.outbox[self.read :]
+        # Retain unread messages and the latest status, without accumulating
+        # a second copy of the full conversation in long-running jobs.
+        new, self.outbox = self.outbox, []
         if new:
             info["worker_messages"] = new
-            self.read = len(self.outbox)
-        elif self.outbox and not self.sealed and self.outbox[-1] is not self.pending:
-            info["last_worker_message"] = self.outbox[-1]
+            if not self.sealed:
+                self.last_worker_message = new[-1]
+        elif self.last_worker_message and self.last_worker_message is not self.pending:
+            info["last_worker_message"] = self.last_worker_message
         if self.pending and self.pending not in new:
             info["open_question"] = self.pending
         if self.pending and self.sealed:
@@ -221,43 +212,51 @@ class ParentLink(FunctionTool):
 class WorkerRunner(ToolLoopAgentRunner):
     """Worker-only adaptation of the 4.29.4 runner. No global runner patches."""
 
-    def __init__(self, job, text_only, max_steps):
+    def __init__(self, job, text_only, settings):
         super().__init__()
         self.job = job
         self.channel = job.dialogue
         self.text_only = text_only
-        self.remaining = max_steps
+        self.settings = settings
         self.inactive_steps = 0
 
     async def step(self):
         # Append after the entire previous tool batch, preserving call/result pairs.
         # The native follow_up() only delivers if there is another tool result.
-        if self.channel.inbox:
+        if self.channel and self.channel.inbox:
             self.inactive_steps = 0
             self.run_context.messages.append(
                 Message(role="user", content=self.channel.receive())
             )
-        self.remaining -= 1
         active_tools = self.req.func_tool
         if self.inactive_steps >= 2:
             # Two consecutive rounds with no accepted action or message.
-            # Do not spend the entire dialogue allowance retrying a rejected tool.
+            # Ask for a report instead of retrying a rejected tool indefinitely.
             self.req.func_tool = None
             self.run_context.messages.append(
-                Message(role="user", content=msg(self.channel.settings, "wrap_up"))
+                Message(role="user", content=msg(self.settings, "wrap_up"))
             )
-        before = (self.job.calls, self.job.searches, self.channel.sequence)
+        before = self._progress()
         async for part in super().step():
             yield part
-        if self.channel.inbox and active_tools and self.remaining > 0:
+        if self.channel and self.channel.inbox and active_tools:
             self.req.func_tool = active_tools
-        if before == (self.job.calls, self.job.searches, self.channel.sequence):
+        if before == self._progress():
             self.inactive_steps += 1
         else:
             self.inactive_steps = 0
 
+    def _progress(self):
+        return (
+            self.job.calls,
+            self.job.searches,
+            self.channel.sequence if self.channel else 0,
+        )
+
     async def _complete_with_assistant_response(self, llm_resp):
         ch = self.channel
+        if ch is None:
+            return await super()._complete_with_assistant_response(llm_resp)
         text = llm_resp.completion_text or ""
         # Providers explicitly lacking tool support may send a single JSON envelope.
         if self.text_only and text.lstrip().startswith("{") and '"desk_parent"' in text:
@@ -266,8 +265,6 @@ class WorkerRunner(ToolLoopAgentRunner):
             except ValueError:
                 data = None
             if isinstance(data, dict) and set(data) == {"desk_parent", "message"}:
-                if self.remaining <= 0:
-                    raise JobFailure("conversation_limit")
                 ack = ch.worker_call(
                     {"kind": data["desk_parent"], "message": data["message"]}
                 )
@@ -282,8 +279,6 @@ class WorkerRunner(ToolLoopAgentRunner):
         if ch.inbox:
             # A reply or redirect arrived while the model was drafting. Keep that
             # draft in the worker context and give the pending input another step.
-            if self.remaining < 0:
-                raise JobFailure("conversation_limit")
             if text:
                 self.run_context.messages.append(
                     Message(role="assistant", content=text)
@@ -293,28 +288,24 @@ class WorkerRunner(ToolLoopAgentRunner):
         await super()._complete_with_assistant_response(llm_resp)
 
 
-async def converse(
-    desk, event, job, profile, brief, prompt, tools, steps, tool_seconds
-):
+async def run_worker(desk, event, job, profile, brief, prompt, tools, tool_seconds):
     settings = desk.settings
     provider = desk.context.get_provider_by_id(profile.provider)
     modes = provider.provider_config.get("modalities")
     text_only = bool(modes and "tool_use" not in modes)
-    if not text_only:
-        desc, params = worker_schema(settings)
-        tools.append(
-            ParentLink(
-                name="desk_parent",
-                description=desc,
-                parameters=params,
-                channel=job.dialogue,
+    if job.dialogue:
+        if not text_only:
+            desc, params = worker_schema(settings)
+            tools.append(
+                ParentLink(
+                    name="desk_parent",
+                    description=desc,
+                    parameters=params,
+                    channel=job.dialogue,
+                )
             )
-        )
-    prompt += "\n" + worker_chat_prompt(settings, text_only)
-    # Extra rounds are available only for conversation. Searches and plugin
-    # actions keep their original per-task budgets and the same wall-clock deadline.
-    max_steps = steps + 2 * settings["messages_per_side"] + 1
-    runner = WorkerRunner(job, text_only, max_steps)
+        prompt += "\n" + worker_chat_prompt(settings, text_only)
+    runner = WorkerRunner(job, text_only, settings)
     request = ProviderRequest(
         prompt=brief,
         contexts=[],
@@ -334,6 +325,9 @@ async def converse(
         streaming=False,
         request_max_retries=1,
     )
-    async for _ in runner.step_until_done(max_steps):
-        pass
+    # The job's outer asyncio.timeout and cancellation cover the full loop.
+    # Stepping directly avoids imposing a second, count-based deadline.
+    while not runner.done():
+        async for _ in runner.step():
+            pass
     return runner.get_final_llm_resp()
