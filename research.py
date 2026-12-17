@@ -208,6 +208,9 @@ async def work(desk, event, job, profile, brief, search, grants):
         "contexts": [],
         "request_max_retries": 1,
     }
+    if profile.developer:
+        tools.extend(job.workspace.tools())
+        args["system_prompt"] += "\n" + job.workspace.guidance()
     if profile.web:
         lookup = Lookup(
             name="desk_lookup",
@@ -231,7 +234,7 @@ async def work(desk, event, job, profile, brief, search, grants):
     if tools or job.dialogue:
         job.phase = "planning" if tools else "thinking"
         async with worker_run(event, brief, bk) as child:
-            timeout = min(s["task_timeout"], 90) if grants else 32
+            timeout = min(s["task_timeout"], 90) if grants or profile.developer else 32
             reply = await run_worker(
                 desk, child, job, profile, brief, args["system_prompt"], tools, timeout
             )

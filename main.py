@@ -11,7 +11,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from astrbot.api import AstrBotConfig, FunctionTool, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.message_components import File
 from astrbot.api.star import Context, Star
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.provider.provider import Provider
@@ -30,9 +31,10 @@ from .delegation import (
     still_visible,
 )
 from .dialogue import Dialogue, JobNotice
-from .language import MAX_WATCH, NAMES, WAIT_ANY, guide, msg, public, schema
+from .language import MAX_WATCH, NAMES, SEND_FILE, WAIT_ANY, guide, msg, public, schema
 from .policy import BROWSER, Settings, clean, digest
 from .research import configured_search, search_for, work
+from .workspace import Workspace, disk, shell_access
 
 KEY = "astrbot_plugin_agent_desk:turn"
 MAX_STORED = 512
@@ -59,6 +61,7 @@ class Turn:
     browser_reserved: bool = False
     search: Any = None
     messaging: bool = False
+    native: bool = False
 
     @property
     def func_tool(self):
@@ -91,6 +94,19 @@ class Job:
     error: str = ""
     dialogue: Dialogue | None = None
     notice: JobNotice = field(default_factory=JobNotice, repr=False)
+
+    native: bool = False
+    workspace: Any = None
+    workspace_steps: int = 0
+    project: Any = None
+    sending: int = 0
+    retired: bool = False
+
+    def release(self):
+        self.retired = True
+        if self.project and not self.sending:
+            self.project.close()
+            self.project = None
 
     def finish(self, state, error=""):
         # Cancellation can reach both the coroutine and its done callback.
@@ -143,13 +159,15 @@ class Main(Star):
             for task in tasks:
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for job in self.jobs.values():
+            job.release()
         self.jobs.clear()
 
     def _expire(self):
         before = time.monotonic() - self.settings["retention"] * 60
         for key, job in list(self.jobs.items()):
             if job.finished and job.finished <= before:
-                del self.jobs[key]
+                self.jobs.pop(key).release()
 
     async def _clean(self):
         while True:
@@ -163,7 +181,7 @@ class Main(Star):
         cfg = provider.provider_config
         modes = cfg.get("modalities")
         return cfg.get("enable", True) is not False and (
-            not (p.web or p.browser) or not modes or "tool_use" in modes
+            not (p.web or p.browser or p.developer) or not modes or "tool_use" in modes
         )
 
     def _roster(self, event, req):
@@ -207,7 +225,12 @@ class Main(Star):
                 available -= denied
         dependent = set()
         if NAMES[2] not in available:
-            dependent.update((NAMES[4], WAIT_ANY))
+            dependent.update((NAMES[4], WAIT_ANY, SEND_FILE))
+        if not any(
+            p.developer and (not p.restricted or event.is_admin())
+            for p in s.profiles.values()
+        ):
+            dependent.add(SEND_FILE)
         if not s.messaging:
             dependent.add(NAMES[4])
         if dependent:
@@ -232,6 +255,8 @@ class Main(Star):
             turn.grants = await snapshot(self, event, req.func_tool)
             roster, search = self._roster(event, turn)
             turn.search = search
+            if any(p.developer and p.shell == "auto" for p in roster):
+                turn.native = await shell_access(self, event)
         if not usable or not roster or NAMES[2] not in available:
             # Do not register a task the model cannot retrieve. Status/cancel
             # remain usable when an already running worker becomes unavailable.
@@ -267,9 +292,13 @@ class Main(Star):
                 reserve_browser(turn)
             note = guide(
                 s,
-                [public(s, p, choices(self, event, turn, p)) for p in roster],
+                [
+                    public(s, p, choices(self, event, turn, p), native=turn.native)
+                    for p in roster
+                ],
                 turn.messaging,
                 wait_any=WAIT_ANY in available,
+                send_file=SEND_FILE in available,
             )
             if note not in (req.system_prompt or ""):
                 req.system_prompt = (req.system_prompt or "") + "\n" + note
@@ -301,6 +330,13 @@ class Main(Star):
             "elapsed_seconds": int((job.finished or time.monotonic()) - job.started),
             "searches": job.searches,
         }
+        if job.project and state == "completed":
+            if summary:
+                obj["file_count"] = len(job.project.files)
+            else:
+                obj["files"] = [a.info() for a in job.project.files.values()]
+        if job.workspace_steps:
+            obj["workspace_steps"] = job.workspace_steps
         if job.plugins:
             obj.update(plugins=job.plugins, plugin_calls=job.calls)
         if state == "running":
@@ -318,7 +354,7 @@ class Main(Star):
             if state == "running" and job.dialogue and job.dialogue.pending:
                 prompt = "reply_needed"
             obj["message"] = msg(self.settings, prompt)
-            if state == "completed":
+            if state == "completed" or job.error == "no_export":
                 obj["report"] = job.report
                 if job.shortened:
                     obj["notice"] = msg(self.settings, "truncated")
@@ -407,6 +443,73 @@ class Main(Star):
             message=msg(self.settings, "any_more" if more else "any_" + state),
         )
 
+    async def _send_file(self, turn, context, args, guard):
+        """Resolve only issued handles. Never open a model-supplied host path."""
+        event = context.context.event
+        status = turn.request.func_tool.get_tool(NAMES[2])
+        if (
+            not status
+            or not status.active
+            or (guard and await guard(NAMES[2], context))
+        ):
+            return self._fail("denied")
+        path = args.get("path")
+        resend = args.get("resend", False)
+        if (
+            not isinstance(path, str)
+            or not path.startswith("desk://")
+            or type(resend) is not bool
+        ):
+            return self._fail("invalid_export")
+        self._expire()
+        job = self.jobs.get(path[7:].partition("/")[0])
+        if (
+            not job
+            or not self._visible(job, turn, event)
+            or job.state != "completed"
+            or not job.project
+        ):
+            return self._fail("invalid_export")
+        item = job.project.files.get(path)
+        if not item:
+            return self._fail("invalid_export")
+        if item.state == "sending":
+            return self._fail("sending")
+        if item.state != "ready" and not resend:
+            return self._fail("sent_before")
+        # Reserve before the first await. Expiry or reload defers unlinking
+        # until any in-flight adapter finishes reading the file.
+        item.state = "sending"
+        job.sending += 1
+        try:
+            if (
+                not await disk(item.intact)
+                or self.closed
+                or job.retired
+                or not self._visible(job, turn, event)
+            ):
+                item.state = "unavailable"
+                return self._fail("invalid_export")
+            async with asyncio.timeout(max(1, min(60, context.tool_call_timeout - 2))):
+                await event.send(
+                    MessageChain([File(name=item.file.name, file=str(item.file))])
+                )
+            item.state = "submitted"
+        except Exception:
+            item.state = "uncertain"
+        finally:
+            if item.state == "sending":
+                item.state = "uncertain"
+            job.sending -= 1
+            if job.retired:
+                job.release()
+        return encode(
+            state=item.state,
+            job_id=job.id,
+            name=item.file.name,
+            message=msg(self.settings, item.state),
+        )
+
     async def handle(self, name, context, args):
         s = self.settings
         if self.closed or not s.enabled:
@@ -431,6 +534,8 @@ class Main(Star):
             if guard and await guard(name, context):
                 return self._fail("denied")
             self._expire()
+            if name == SEND_FILE:
+                return await self._send_file(turn, context, args, guard)
             if name == NAMES[0]:
                 profiles, _ = self._roster(event, turn)
                 recent = [
@@ -440,7 +545,13 @@ class Main(Star):
                 ][:12]
                 return encode(
                     agents=[
-                        public(s, p, choices(self, event, turn, p), detail=True)
+                        public(
+                            s,
+                            p,
+                            choices(self, event, turn, p),
+                            detail=True,
+                            native=turn.native,
+                        )
                         for p in profiles
                     ],
                     recent=recent,
@@ -555,7 +666,7 @@ class Main(Star):
                     (j for j in self.jobs.values() if j.finished),
                     key=lambda j: j.finished,
                 )
-                self.jobs.pop(oldest.id)
+                self.jobs.pop(oldest.id).release()
             notice = JobNotice()
             job = Job(
                 secrets.token_hex(8),
@@ -565,6 +676,7 @@ class Main(Star):
                 profile.restricted,
                 plugins=keys,
                 browser_owner=browser_owner,
+                native=profile.developer and profile.shell == "auto" and turn.native,
                 notice=notice,
                 dialogue=Dialogue(s, notice) if turn.messaging else None,
             )
@@ -585,13 +697,24 @@ class Main(Star):
         elif task.exception() or not job.finished:
             job.finish("failed", "internal")
         job.task = None
+        if job.state != "completed":
+            job.release()
 
     async def _execute(self, event, job, profile, brief, search, grants):
         try:
             async with asyncio.timeout(self.settings["task_timeout"]):
+                if profile.developer:
+                    job.workspace = Workspace(self, job, event)
                 result, shortened = await work(
                     self, event, job, profile, brief, search, grants
                 )
+                if job.workspace:
+                    if not job.workspace.project.files:
+                        job.report, job.shortened = result, shortened
+                        raise JobFailure("no_export")
+                    await job.workspace.finish(True)
+                    job.project = job.workspace.project
+                    job.workspace = None
             if job.state != "running":
                 job.finish("cancelled")
                 return
@@ -607,6 +730,10 @@ class Main(Star):
         except Exception as exc:  # noqa: BLE001 - never expose provider payloads
             logger.warning("Agent Desk job %s: %s", job.id, type(exc).__name__)
             job.finish("failed", "provider_failed")
+        finally:
+            if job.workspace:
+                await job.workspace.finish(False)
+                job.workspace = None
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("agentdesk")
@@ -629,7 +756,9 @@ class Main(Star):
             )
         for p in s.profiles.values():
             label = (
-                s.tr("浏览", "Browser")
+                s.tr("开发", "Developer")
+                if p.developer
+                else s.tr("浏览", "Browser")
                 if p.browser
                 else s.tr("检索", "Research")
                 if p.web
@@ -640,6 +769,13 @@ class Main(Star):
                 if self._provider_ok(p)
                 else s.tr("请检查模型或工具调用能力", "Check provider or tool support")
             )
+            if p.developer:
+                native = p.shell == "auto" and await shell_access(self, event)
+                status += " · " + (
+                    s.tr("Linux 离线沙箱", "Offline Linux sandbox")
+                    if native
+                    else s.tr("内置文件命令", "Portable file commands")
+                )
             lines.append(f"{p.name} · {label} · {status}")
         if s.issues:
             lines.append(

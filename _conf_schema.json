@@ -169,7 +169,7 @@
             "default": [
               "astrbot_plugin_browserkit"
             ],
-            "hint": "请保留 astrbot_plugin_browserkit，可另加其他插件。Keep astrbot_plugin_browserkit and add other plugin IDs as needed."
+            "hint": "默认包含 astrbot_plugin_browserkit。添加其他插件时请保留该项。BrowserKit is included by default. Keep it when adding other plugin IDs."
           },
           "allowed_tools": {
             "type": "list",
@@ -181,6 +181,70 @@
             "type": "bool",
             "description": "仅管理员可用 / Admins only",
             "default": false
+          }
+        }
+      },
+      "developer": {
+        "name": "开发员 / Developer",
+        "hint": "每项任务拥有独立的临时工作区，可编辑、检查和打包文件，由主模型决定是否发送。A private temporary workspace per task. Build, check and package files for the parent to deliver.",
+        "display_item": "alias",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用 / Enabled",
+            "default": true
+          },
+          "alias": {
+            "type": "string",
+            "description": "调用名 / Agent name",
+            "default": "developer",
+            "hint": "各角色名称需唯一。可用中英文、数字、下划线和短横线，最长 32 字。Unique name, up to 32 letters, digits, underscores or hyphens."
+          },
+          "provider_id": {
+            "type": "string",
+            "description": "聊天模型 / Chat provider",
+            "default": "",
+            "hint": "选择 AstrBot 已配置的聊天模型。Choose a chat provider already configured in AstrBot.",
+            "_special": "select_provider"
+          },
+          "description": {
+            "type": "string",
+            "description": "适用任务 / When to delegate",
+            "default": "",
+            "hint": "主模型可见，建议写清专长。留空使用默认介绍。Shown to the parent. Describe the specialty, or leave blank for the default."
+          },
+          "instructions": {
+            "type": "text",
+            "description": "角色指令 / Agent instructions",
+            "default": "",
+            "hint": "只交给该角色。请勿填写密钥。Sent to this worker only. Keep secrets out."
+          },
+          "allowed_plugins": {
+            "type": "list",
+            "description": "可选插件 ID / Allowed plugin IDs",
+            "default": [],
+            "hint": "每行填一个插件的 metadata.yaml 中的 name。留空不授予插件。主模型每次只选择所需插件。One manifest name per entry. Empty grants none. The parent selects a subset per task."
+          },
+          "allowed_tools": {
+            "type": "list",
+            "description": "限制工具名 / Restrict tool names",
+            "default": [],
+            "hint": "留空允许所选插件本轮可用的工具。填写后仅允许列出的工具，每项一个完整工具名。Leave empty for all eligible tools in selected plugins, or list exact tool names to narrow access."
+          },
+          "admin_only": {
+            "type": "bool",
+            "description": "仅管理员可用 / Admins only",
+            "default": true
+          },
+          "workspace_shell": {
+            "type": "string",
+            "description": "工作区命令行 / Workspace command line",
+            "default": "auto",
+            "options": [
+              "auto",
+              "portable"
+            ],
+            "hint": "auto 在 Linux 上满足 AstrBot 本地执行权限并通过隔离检测时启用离线沙箱，否则使用内置文件命令。portable 始终只使用内置命令。Auto uses an offline Linux sandbox when AstrBot Local execution is allowed and isolation works. Otherwise only built-in file commands are available. Portable always uses built-ins."
           }
         }
       }
@@ -302,11 +366,22 @@
     "type": "int",
     "description": "结果保留时间（分钟） / Result retention (minutes)",
     "default": 30,
-    "hint": "仅保存在内存中，重载时清空。In memory only. Cleared on plugin reload.",
+    "hint": "任务记录和导出文件一起过期，重载时清空。Job records and exported files expire together and are cleared on reload.",
     "slider": {
       "min": 1,
       "max": 240,
       "step": 1
     }
+  },
+  "export_mib": {
+    "type": "int",
+    "description": "每项开发任务的交付总大小（MiB） / Total deliverables per job (MiB)",
+    "default": 8,
+    "slider": {
+      "min": 1,
+      "max": 32,
+      "step": 1
+    },
+    "hint": "单文件或目录 ZIP 均按实际导出大小计算。平台可能另有限制。Counts files and generated ZIPs by output size. Platform limits may also apply."
   }
 }

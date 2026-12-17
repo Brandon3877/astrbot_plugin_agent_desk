@@ -30,6 +30,8 @@ class Profile:
     browser: bool
     plugins: tuple[str, ...]
     tools: tuple[str, ...]
+    developer: bool
+    shell: str
 
 
 def entries(value):
@@ -74,6 +76,8 @@ class Settings:
             plugins = entries(
                 r.get("allowed_plugins", [BROWSER] if role == "browser" else [])
             )
+            if role == "browser" and plugins == ():
+                plugins = (BROWSER,)
             tools = entries(r.get("allowed_tools", []))
             if (
                 plugins is None
@@ -82,7 +86,7 @@ class Settings:
                 or not re.fullmatch(r"[\w-]{1,32}", name)
                 or counts[name.casefold()] != 1
                 or not provider
-                or role not in ("analyst", "research", "browser")
+                or role not in ("analyst", "research", "browser", "developer")
             ):
                 self.issues.append(i)
                 continue
@@ -92,10 +96,12 @@ class Settings:
                 role == "research",
                 " ".join(clean(r.get("description")).split())[:180],
                 clean(r.get("instructions"))[:4000],
-                r.get("admin_only", False) is not False,
+                r.get("admin_only", role == "developer") is not False,
                 role == "browser",
                 plugins,
                 tools,
+                role == "developer",
+                "auto" if r.get("workspace_shell", "auto") == "auto" else "portable",
             )
 
     def __getitem__(self, key):

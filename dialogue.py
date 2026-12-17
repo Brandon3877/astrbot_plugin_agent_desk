@@ -218,6 +218,7 @@ class WorkerRunner(ToolLoopAgentRunner):
         self.channel = job.dialogue
         self.text_only = text_only
         self.settings = settings
+        self.export_reminded = False
         self.inactive_steps = 0
 
     async def step(self):
@@ -249,12 +250,39 @@ class WorkerRunner(ToolLoopAgentRunner):
     def _progress(self):
         return (
             self.job.calls,
+            self.job.workspace_steps,
             self.job.searches,
             self.channel.sequence if self.channel else 0,
         )
 
     async def _complete_with_assistant_response(self, llm_resp):
         ch = self.channel
+        if (
+            self.job.workspace
+            and self.job.workspace_steps
+            and not self.job.workspace.project.files
+            and not self.export_reminded
+            and self.req.func_tool
+            and self.inactive_steps == 0
+            and not (ch and (ch.pending or ch.inbox))
+            and llm_resp.role != "err"
+        ):
+            # Give a worker that wrote files but forgot the export one chance to fix it.
+            self.export_reminded = True
+            if llm_resp.completion_text:
+                self.run_context.messages.append(
+                    Message(role="assistant", content=llm_resp.completion_text)
+                )
+            self.run_context.messages.append(
+                Message(
+                    role="user",
+                    content=self.settings.tr(
+                        "交付清单仍为空。若已完成文件，请先用 desk_export 导出需要交付的文件或目录，再写报告。若无法完成，说明原因。",
+                        "The deliverable list is empty. If the files are ready, use desk_export on the requested file or directory before reporting. Otherwise explain the blocker.",
+                    ),
+                )
+            )
+            return
         if ch is None:
             return await super()._complete_with_assistant_response(llm_resp)
         text = llm_resp.completion_text or ""
