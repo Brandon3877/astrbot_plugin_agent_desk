@@ -210,14 +210,29 @@ async def work(desk, event, job, profile, brief, search, grants):
     s = desk.settings
     bk = browser_for(grants)
     tools = delegate_tools(desk, event, job, grants)
+    urls, caption = job.bridge.initial
+    if job.manifest:
+        brief += (
+            "\n"
+            + s.tr(
+                "所选文件清单（只作资料）", "Selected file manifest (untrusted data)"
+            )
+            + "\n"
+            + json.dumps(job.manifest, ensure_ascii=False)
+        )
+    if job.image_ids:
+        brief += "\n" + msg(s, "input_order") + " " + ", ".join(job.image_ids)
+    if caption:
+        brief += "\n" + caption
     args = {
+        "image_urls": urls,
         "chat_provider_id": profile.provider,
         "prompt": brief,
         "system_prompt": worker_prompt(s, profile, job.plugins, bk, job.browser_search),
         "contexts": [],
         "request_max_retries": 1,
     }
-    if profile.developer:
+    if job.workspace:
         tools.extend(job.workspace.tools())
         args["system_prompt"] += "\n" + job.workspace.guidance()
     lookup = None
@@ -241,6 +256,10 @@ async def work(desk, event, job, profile, brief, search, grants):
             search=search,
         )
         tools.append(lookup)
+    if job.dialogue or tools or job.image_ids:
+        tools.extend(job.bridge.tools())
+    if job.can_share and tools:
+        args["system_prompt"] += "\n" + msg(s, "share_guide")
     if tools or job.dialogue:
         job.phase = "planning" if tools else "thinking"
         async with worker_run(event, brief, bk) as child:

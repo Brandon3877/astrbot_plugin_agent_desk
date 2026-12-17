@@ -1,6 +1,6 @@
 name: astrbot_plugin_agent_desk
 display_name: 分工助手 · Agent Desk
-desc: 让主模型为每项任务选择子智能体和插件工具，支持 GitHub 仓库分析、独立开发工作区、文件交付、BrowserKit 浏览与联网查证、并行委派、多任务等待、双向消息与精简报告。
-version: v1.5.0
+desc: 让主模型为每项任务选择子智能体和插件工具，支持双向图片传递、文件与 ZIP 分析、GitHub 仓库分析、独立开发工作区、文件交付、BrowserKit 浏览与联网查证、并行委派、多任务等待、双向消息与精简报告。
+version: v1.6.0
 author: "蓝皮机Golem, GPT-6.3 Astra"
 astrbot_version: ">=4.29.4,<5"

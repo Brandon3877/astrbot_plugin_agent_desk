@@ -191,23 +191,25 @@ def _bounded_directory(file):
             raise JobFailure("repo_archive")
 
 
-def unpack(archive, project, source):
+def unpack(archive, project, source, destination="repo"):
     """Validate before extraction. Publish a complete tree with one rename."""
     try:
         _bounded_directory(archive)
         with zipfile.ZipFile(archive) as z:
-            prefix = z.infolist()[0].orig_filename.split("/")[0]
-            if prefix in ("", ".", ".."):
+            prefix = z.infolist()[0].orig_filename.split("/")[0] if source else ""
+            strip = prefix + "/" if source else ""
+            used, count = project.scan()[1:]
+            if source and prefix in ("", ".", ".."):
                 raise JobFailure("repo_archive")
             info_list = []
             seen = set()
             types = {}
             total = skipped = 0
-            base = source.subdirectory + "/" if source.subdirectory else ""
+            base = source.subdirectory + "/" if source and source.subdirectory else ""
             for entry in z.infolist():
                 raw = entry.orig_filename
                 if (
-                    not raw.startswith(prefix + "/")
+                    not raw.startswith(strip)
                     or "\\" in raw
                     or "\x00" in raw
                     or any(
@@ -215,11 +217,13 @@ def unpack(archive, project, source):
                     )
                 ):
                     raise JobFailure("repo_archive")
-                path = raw[len(prefix) + 1 :]
+                path = raw[len(strip) :]
                 if not path or not path.startswith(base) or path == base:
                     continue
                 path = path[len(base) :].removesuffix("/")
                 mode = stat.S_IFMT(entry.external_attr >> 16)
+                if not source and mode == stat.S_IFLNK:
+                    raise JobFailure("repo_archive")
                 if mode == stat.S_IFLNK or ".git" in path.split("/"):
                     skipped += 1
                     continue
@@ -230,9 +234,9 @@ def unpack(archive, project, source):
                     not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 ):
                     raise JobFailure("repo_archive")
-                # Include the final 'repo' path when enforcing workspace limits.
-                rel = relative("repo/" + path)
-                if rel.as_posix() != "repo/" + path:
+                # Include the final parent path when enforcing workspace limits.
+                rel = relative(destination + "/" + path)
+                if rel.as_posix() != destination + "/" + path:
                     raise JobFailure("repo_archive")
                 if path in seen:
                     raise JobFailure("repo_archive")
@@ -246,7 +250,7 @@ def unpack(archive, project, source):
                 if not entry.is_dir():
                     total += entry.file_size
                     info_list.append((entry, rel))
-                if len(types) > REPO_ENTRIES or total > MAX_STORED_BYTES:
+                if len(types) + count > REPO_ENTRIES or total + used > MAX_STORED_BYTES:
                     raise JobFailure("repo_tree_limit")
             if not info_list:
                 raise JobFailure("repo_empty")
@@ -264,12 +268,14 @@ def unpack(archive, project, source):
                         if out.tell() != entry.file_size:
                             raise JobFailure("repo_archive")
                         wrote += out.tell()
-                        if wrote > MAX_STORED_BYTES:
+                        if wrote + used > MAX_STORED_BYTES:
                             raise JobFailure("repo_tree_limit")
-                if any(project.work.iterdir()):
+                if source and any(project.work.iterdir()):
                     raise JobFailure("repo_archive")
-                (Path(stage) / "repo").rename(project.work / "repo")
-            project.max_entries = max(project.max_entries, len(types) + 512)
+                (Path(stage) / destination).rename(project.work / destination)
+            project.max_entries = max(project.max_entries, count + len(types) + 512)
+            if not source:
+                return dict(files=len(info_list), bytes=total, skipped=skipped)
             return dict(
                 repository=source.repository,
                 ref=source.ref,

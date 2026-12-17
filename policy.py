@@ -50,6 +50,8 @@ class Settings:
     def __init__(self, config):
         self.english = config.get("language") == "English"
         self.enabled = config.get("enabled", True) is True
+        self.local_inputs = config.get("local_inputs", False) is True
+        self.remember_uploads = config.get("remember_uploads", True) is True
         self.messaging = config.get("messaging", True) is True
         self.routing = config.get("web_routing", "prefer")
         self.browser_routing = config.get("browser_routing", "delegated")

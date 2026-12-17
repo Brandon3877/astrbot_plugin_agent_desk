@@ -138,6 +138,10 @@ async def isolated_command(project, command):
 
 
 ERRORS = {
+    "document_error": (
+        "未提取到可读文本。请检查格式、大小、加密、扫描件或解析依赖。",
+        "No readable document text. Check the format, size, encryption, scanned pages or parser availability.",
+    ),
     "inspect_usage": (
         "请使用单行检索词（最多 160 字），start 从 1 开始。",
         "Use a single-line query up to 160 characters and a positive start index.",
@@ -252,7 +256,7 @@ class Workspace:
                 "Portable mode supports only the listed file commands and cannot execute generated programs.",
             )
         )
-        if self.job.snapshot:
+        if self.job.snapshot or self.job.manifest:
             source = json.dumps(
                 self.job.snapshot, ensure_ascii=False, separators=(",", ":")
             )
@@ -263,6 +267,10 @@ class Workspace:
                 )
                 + source
             )
+            if self.job.manifest:
+                guide = (guide + " " if self.job.snapshot else "") + msg(
+                    self.s, "seed_guide"
+                )
             if self.native:
                 guide += (
                     " "
@@ -337,15 +345,15 @@ class Workspace:
                 {"path": path, "name": text},
             ),
         ]
-        if self.job.source:
+        if self.job.source or self.job.manifest:
             if self.job.report_only:
                 specs = [s for s in specs if s[0] == "desk_run" and self.native]
             specs.append(
                 (
                     "desk_inspect",
                     t(
-                        "检查 repo/ 内的源码。query 留空时目录列文件、文件显示行号；填入文字时按字面检索目录或文件。start 从 1 开始，可用 next_start 翻页。",
-                        "Inspect repo/. Empty query lists files under a directory or reads numbered lines from a file. A literal query finds matching lines recursively. Start at 1 and use next_start for more.",
+                        "查看工作区文件。PDF、DOCX、XLSX 请直接指定文件路径提取文字。query 留空时目录列文件、文件显示行号；填入文字时按字面检索目录或文件。start 从 1 开始，可用 next_start 翻页。",
+                        "Inspect workspace files. Use a specific path for PDF, DOCX or XLSX text. Empty query lists files under a directory or reads numbered lines from a file. A literal query finds matching lines recursively. Start at 1 and use next_start for more.",
                     ),
                     {
                         "path": path,
@@ -409,7 +417,7 @@ class Workspace:
             return json.dumps(dict(error=key, message=message), ensure_ascii=False)
 
     async def action(self, name, args):
-        if name == "desk_inspect" and self.job.source:
+        if name == "desk_inspect" and (self.job.source or self.job.manifest):
             result = await disk(
                 self.project.inspect_source,
                 args.get("path"),

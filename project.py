@@ -380,21 +380,35 @@ class Project:
                     more = True
                     break
                 continue
-            if f.stat().st_size > 2 * MIB:
+            if not directory and f.suffix.lower() in (".pdf", ".docx", ".xlsx"):
+                from .documents import read
+
+                try:
+                    text = read(f.read_bytes(), f.suffix.lower())
+                except Exception as exc:
+                    raise ProjectError("document_error") from exc
+                # Preserve long paragraphs in multiple segments for paging.
+                text = "\n".join(
+                    line[i : i + 550]
+                    for line in text.splitlines()
+                    for i in range(0, len(line), 550)
+                )
+            elif f.stat().st_size > 2 * MIB:
                 if not directory:
                     raise ProjectError("source_large")
                 skipped += 1
                 continue
-            data = f.read_bytes()
-            try:
-                if b"\0" in data:
-                    raise ValueError
-                text = data.decode("utf-8-sig")
-            except ValueError:
-                if not directory:
-                    raise ProjectError("source_binary") from None
-                skipped += 1
-                continue
+            else:
+                data = f.read_bytes()
+                try:
+                    if b"\0" in data:
+                        raise ValueError
+                    text = data.decode("utf-8-sig")
+                except ValueError:
+                    if not directory:
+                        raise ProjectError("source_binary") from None
+                    skipped += 1
+                    continue
             for n, line in enumerate(text.splitlines(), 1):
                 where = line.find(query)
                 if where < 0:

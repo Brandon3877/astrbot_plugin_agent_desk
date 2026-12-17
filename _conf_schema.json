@@ -366,7 +366,7 @@
     "type": "int",
     "description": "结果保留时间（分钟） / Result retention (minutes)",
     "default": 30,
-    "hint": "任务记录和导出文件一起过期，重载时清空。Job records and exported files expire together and are cleared on reload.",
+    "hint": "从收到附件或任务结束起分别计时。重载时清空。Applies from attachment arrival or job completion, respectively. Reload clears stored results and inputs.",
     "slider": {
       "min": 1,
       "max": 240,
@@ -383,5 +383,17 @@
       "step": 1
     },
     "hint": "单文件或目录 ZIP 均按实际导出大小计算。平台可能另有限制。Counts files and generated ZIPs by output size. Platform limits may also apply."
+  },
+  "remember_uploads": {
+    "type": "bool",
+    "default": true,
+    "description": "接收单独上传的文件 / Remember standalone uploads",
+    "hint": "有可用开发员时，为同一用户暂存单独发送的文件，便于下一条消息选取。Keep standalone file uploads for the same sender's next request when a developer is available."
+  },
+  "local_inputs": {
+    "type": "bool",
+    "default": false,
+    "description": "允许选择 AstrBot 本地工作区文件 / Allow local workspace inputs",
+    "hint": "需启用 AstrBot Local 且主模型可读取当前工作区。只允许 workspace: 相对路径，不接受任意主机路径。Requires Local and the parent’s authorized file reader. Only workspace: relative paths are accepted."
   }
 }

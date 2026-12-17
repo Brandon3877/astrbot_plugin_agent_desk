@@ -11,7 +11,7 @@ from typing import Any
 
 from astrbot.api import FunctionTool
 from astrbot.core.agent.hooks import BaseAgentRunHooks
-from astrbot.core.agent.message import Message
+from astrbot.core.agent.message import Message, TextPart
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.astr_agent_context import AgentContextWrapper, AstrAgentContext
@@ -52,6 +52,7 @@ class Dialogue:
     def __init__(self, settings, notice=None):
         self.settings = settings
         self.inbox = []
+        self.media = []
         self.outbox = []
         self.pending = None  # worker asks parent
         self.asked = None  # parent asks worker
@@ -66,6 +67,7 @@ class Dialogue:
     def close(self):
         self.sealed = True
         self.inbox.clear()
+        self.media.clear()
         self.last_worker_message = None
         self.notice.set()
         self.incoming.set()
@@ -77,7 +79,7 @@ class Dialogue:
             item["reply_to"] = reply["id"]
         return item
 
-    def send(self, kind, value):
+    def send(self, kind, value, keys=(), media=()):
         """Parent writes synchronously before awaiting. No interleaved mutation."""
         if self.sealed:
             raise JobFailure("job_closed")
@@ -88,9 +90,14 @@ class Dialogue:
             raise JobFailure("no_question")
         if kind == "question" and self.asked:
             raise JobFailure("already_asked")
-        if self.inbox and (self.inbox[-1]["kind"], self.inbox[-1]["message"]) == (
-            kind,
-            text,
+        if (
+            self.inbox
+            and self.inbox[-1].get("image_ids", ()) == keys
+            and (self.inbox[-1]["kind"], self.inbox[-1]["message"])
+            == (
+                kind,
+                text,
+            )
         ):
             return self.inbox[-1]["id"]
         item = self._make(kind, text, self.pending if kind == "answer" else None)
@@ -99,6 +106,11 @@ class Dialogue:
             self.wait_until = None
         if kind == "question":
             self.asked = item
+        if keys:
+            if len(self.media) + len(media) > 8:
+                raise JobFailure("input_size")
+            item["image_ids"] = keys
+            self.media.extend(media)
         self.inbox.append(item)
         self.incoming.set()
         return item["id"]
@@ -113,11 +125,16 @@ class Dialogue:
         self.inbox = []
         self.incoming.clear()
         self.delivered = batch[-1]["id"]
-        return (
+        text = (
             msg(self.settings, "from_parent")
             + "\n"
             + json.dumps(batch, ensure_ascii=False, separators=(",", ":"))
         )
+
+        if self.media:
+            parts, self.media = self.media, []
+            return [TextPart(text=text), *parts]
+        return text
 
     def post(self, kind, value):
         """The worker never chooses a recipient and never blocks on a question."""
@@ -250,6 +267,7 @@ class WorkerRunner(ToolLoopAgentRunner):
     def _progress(self):
         return (
             self.job.calls,
+            self.job.bridge.steps if self.job.bridge else 0,
             self.job.workspace_steps,
             self.job.searches,
             self.channel.sequence if self.channel else 0,
@@ -337,6 +355,7 @@ async def run_worker(desk, event, job, profile, brief, prompt, tools, tool_secon
     runner = WorkerRunner(job, text_only, settings)
     request = ProviderRequest(
         prompt=brief,
+        image_urls=job.bridge.initial[0],
         contexts=[],
         system_prompt=prompt,
         func_tool=ToolSet(tools) if tools else None,

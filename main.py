@@ -19,6 +19,7 @@ from astrbot.core.provider.provider import Provider
 from astrbot.core.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
 from astrbot.core.utils.active_event_registry import active_event_registry
 
+from . import inputs
 from .delegation import (
     JobFailure,
     authorize,
@@ -34,9 +35,11 @@ from .dialogue import Dialogue, JobNotice
 from .github import Source
 from .language import (
     GITHUB,
+    LIST_INPUTS,
     MAX_WATCH,
     NAMES,
     SEND_FILE,
+    VIEW,
     WAIT_ANY,
     guide,
     msg,
@@ -44,7 +47,9 @@ from .language import (
     schema,
 )
 from .policy import BROWSER, Settings, clean, digest
+from .project import MAX_STORED_BYTES
 from .research import configured_search, search_for, work
+from .vision import Bridge, display, preview
 from .workspace import Workspace, disk, shell_access
 
 KEY = "astrbot_plugin_agent_desk:turn"
@@ -74,6 +79,9 @@ class Turn:
     messaging: bool = False
     native: bool = False
     github: bool = False
+    current: tuple = ()
+    can_list: bool = False
+    can_view: bool = False
 
     @property
     def func_tool(self):
@@ -116,16 +124,28 @@ class Job:
     browser_search: bool = False
     search_hits: bool = False
 
+    image_ids: tuple = ()
+    file_ids: tuple = ()
+    output: str = ""
+    manifest: list = field(default_factory=list)
+    bridge: Any = None
+    can_share: bool = False
+    shared: dict = field(default_factory=dict)
+    notes: dict = field(default_factory=dict)
     project: Any = None
     sending: int = 0
     retired: bool = False
 
     @property
     def report_only(self):
-        return self.source is not None and self.source.output == "report"
+        return self.output == "report" or (
+            self.source is not None and self.source.output == "report"
+        )
 
     def release(self):
         self.retired = True
+        self.shared.clear()
+        self.notes.clear()
         if self.project and not self.sending:
             self.project.close()
             self.project = None
@@ -137,6 +157,10 @@ class Job:
         self.finished = time.monotonic()
         self.state = state
         self.error = error
+        self.bridge = None
+        if state != "completed":
+            self.shared.clear()
+            self.notes.clear()
         if self.dialogue:
             self.dialogue.close()
         else:
@@ -153,6 +177,7 @@ class Main(Star):
         self.config = config
         self.settings = Settings(config)
         self.jobs = {}
+        self.shelf = inputs.Shelf()
         self.gate = asyncio.Lock()
         self.cleaner = None
         self.closed = False
@@ -184,9 +209,11 @@ class Main(Star):
         for job in self.jobs.values():
             job.release()
         self.jobs.clear()
+        self.shelf.items.clear()
 
     def _expire(self):
         before = time.monotonic() - self.settings["retention"] * 60
+        self.shelf.expire(before)
         for key, job in list(self.jobs.items()):
             if job.finished and job.finished <= before:
                 self.jobs.pop(key).release()
@@ -206,6 +233,22 @@ class Main(Star):
             not (p.web or p.browser or p.developer) or not modes or "tool_use" in modes
         )
 
+    def _vision_mode(self, event, profile, turn):
+        if not turn.can_list:
+            return None
+        provider = self.context.get_provider_by_id(profile.provider)
+        modes = provider.provider_config.get("modalities")
+        if not modes:
+            return "auto"
+        if "image" in modes:
+            return "native"
+        cfg = self.context.get_config(umo=event.unified_msg_origin).get(
+            "provider_settings", {}
+        )
+        return (
+            "caption" if cfg.get("default_image_caption_provider_id") else "unavailable"
+        )
+
     def _roster(self, event, req):
         search = search_for(self.context, event, req.func_tool)
         profiles = [
@@ -217,6 +260,43 @@ class Main(Star):
             and (not p.browser or BROWSER in choices(self, event, req, p))
         ]
         return profiles, search
+
+    @filter.custom_filter(inputs.StandaloneFile)
+    async def remember_upload(self, event: AstrMessageEvent):
+        s = self.settings
+        if (
+            self.closed
+            or not s.enabled
+            or not s.remember_uploads
+            or not event.get_sender_id()
+            or not any(
+                p.developer and (not p.restricted or event.is_admin())
+                for p in s.profiles.values()
+            )
+        ):
+            return
+        cid = await self.context.conversation_manager.get_curr_conversation_id(
+            event.unified_msg_origin
+        )
+        _, scope = inputs.scope_for(event, cid)
+        await self.shelf.receive(scope if cid else "pending:" + scope, event)
+
+    @filter.on_llm_tool_respond()
+    async def remember_tool(self, event, tool, tool_args, tool_result):
+        turn = event.get_extra(KEY)
+        if (
+            isinstance(turn, Turn)
+            and turn.can_list
+            and not self.closed
+            and tool.name not in NAMES
+            and tool_result
+            and not getattr(tool_result, "isError", False)
+        ):
+            self.shelf.capture(
+                turn.scope,
+                getattr(tool_result, "content", None) or [],
+                event.is_admin(),
+            )
 
     @filter.on_llm_request(priority=-1000)
     async def prepare(self, event, req):
@@ -247,7 +327,7 @@ class Main(Star):
                 available -= denied
         dependent = set()
         if NAMES[2] not in available:
-            dependent.update((NAMES[4], WAIT_ANY, SEND_FILE))
+            dependent.update((NAMES[4], WAIT_ANY, SEND_FILE, LIST_INPUTS, VIEW))
         if not any(
             p.developer and (not p.restricted or event.is_admin())
             for p in s.profiles.values()
@@ -261,19 +341,17 @@ class Main(Star):
             )
             available -= dependent
         if usable:
-            user = digest(event.get_platform_name(), sender)
             cid = getattr(getattr(req, "conversation", None), "cid", None)
-            scope = digest(
-                user,
-                event.get_platform_id(),
-                event.get_self_id(),
-                event.unified_msg_origin,
-                str(cid or ""),
-            )
+            user, scope = inputs.scope_for(event, cid)
             previous = event.get_extra(KEY)
             turn = Turn(req, user, scope, messaging=NAMES[4] in available)
             if isinstance(previous, Turn) and previous.scope == scope:
                 turn.starts = previous.starts
+            turn.can_list = LIST_INPUTS in available
+            turn.can_view = VIEW in available
+            if turn.can_list:
+                self._expire()
+                turn.current = await self.shelf.receive(scope, event, req)
             turn.grants = await snapshot(self, event, req.func_tool)
             roster, search = self._roster(event, turn)
             turn.search = search
@@ -337,6 +415,7 @@ class Main(Star):
                         native=turn.native,
                         search=bool(search),
                         github=turn.github,
+                        vision=self._vision_mode(event, p, turn),
                     )
                     for p in roster
                 ],
@@ -344,6 +423,12 @@ class Main(Star):
                 wait_any=WAIT_ANY in available,
                 send_file=SEND_FILE in available,
             )
+            if turn.can_list:
+                note += "\n" + msg(s, "input_guide")
+                if turn.current:
+                    note += " " + msg(s, "attached") + " " + ", ".join(turn.current)
+            if turn.can_view:
+                note += " " + msg(s, "view_guide")
             if note not in (req.system_prompt or ""):
                 req.system_prompt = (req.system_prompt or "") + "\n" + note
 
@@ -379,6 +464,19 @@ class Main(Star):
                 obj["file_count"] = len(job.project.files)
             else:
                 obj["files"] = [a.info() for a in job.project.files.values()]
+        if job.file_ids:
+            obj.update(
+                inputs=job.manifest, output=job.output, sandbox_enabled=job.native
+            )
+        if job.image_ids:
+            obj["image_ids"] = job.image_ids
+        if job.shared and state in ("running", "completed"):
+            if summary:
+                obj["image_count"] = len(job.shared)
+            else:
+                obj["images"] = [
+                    dict(image_id=k, note=job.notes[k]) for k in job.shared
+                ]
         if job.snapshot:
             obj["github"] = job.snapshot
             obj["output"] = job.source.output
@@ -587,6 +685,67 @@ class Main(Star):
             if guard and await guard(name, context):
                 return self._fail("denied")
             self._expire()
+            if name in (LIST_INPUTS, VIEW):
+                dep = turn.request.func_tool.get_tool(NAMES[2])
+                if (
+                    not dep
+                    or not dep.active
+                    or (guard and await guard(NAMES[2], context))
+                ):
+                    return self._fail("denied")
+                if name == LIST_INPUTS:
+                    if not turn.can_list:
+                        return self._fail("denied")
+                    offset = args.get("offset", 0)
+                    if type(offset) is not int or offset < 0:
+                        return self._fail("input_ids")
+                    records = []
+                    for a in inputs.allowed(self, turn, event):
+                        if isinstance(a, inputs.Asset):
+                            rec = a.info()
+                            rec["current"] = a.id in turn.current
+                            rec["age_seconds"] = int(time.monotonic() - a.created)
+                            if rec["current"]:
+                                rec["position"] = turn.current.index(a.id) + 1
+                        else:
+                            rec = dict(
+                                id=a.path,
+                                name=a.file.name,
+                                bytes=a.size,
+                                origin="export",
+                                kind="file",
+                            )
+                        records.append(rec)
+                    records.sort(key=lambda r: r.get("position", 100))
+                    page = records[offset : offset + 24]
+                    return encode(
+                        inputs=page,
+                        next_offset=offset + 24 if len(records) > offset + 24 else None,
+                        workspace=msg(s, "local_guide")
+                        if await inputs.local_root(self, turn, guard)
+                        else False,
+                    )
+                if not turn.can_view:
+                    return self._fail("denied")
+                key = args.get("image_id")
+                if not isinstance(key, str) or len(key) > 420:
+                    return self._fail("input_ids")
+                if not key.startswith("img_") and (
+                    not turn.can_list or (guard and await guard(LIST_INPUTS, context))
+                ):
+                    return self._fail("denied")
+                files = await inputs.resolve(self, turn, event, [key], inputs.IMAGE_MAX)
+                selected_provider = event.get_extra("selected_provider")
+                provider = (
+                    self.context.get_provider_by_id(selected_provider)
+                    if isinstance(selected_provider, str) and selected_provider
+                    else await self.context.get_using_provider_async(
+                        umo=event.unified_msg_origin
+                    )
+                )
+                return await display(
+                    self, event, provider, await disk(preview, files[0][2]), key
+                )
             if name == SEND_FILE:
                 return await self._send_file(turn, context, args, guard)
             if name == NAMES[0]:
@@ -605,6 +764,7 @@ class Main(Star):
                             detail=True,
                             search=bool(search),
                             github=turn.github,
+                            vision=self._vision_mode(event, p, turn),
                             native=turn.native,
                         )
                         for p in profiles
@@ -621,6 +781,17 @@ class Main(Star):
                 return await self._wait_any(
                     turn, context, args.get("job_ids", []), wait, guard
                 )
+            if name in (NAMES[1], GITHUB, NAMES[4]) and (
+                args.get("image_ids") or args.get("file_ids")
+            ):
+                dep = turn.request.func_tool.get_tool(LIST_INPUTS)
+                if (
+                    not turn.can_list
+                    or not dep
+                    or not dep.active
+                    or (guard and await guard(LIST_INPUTS, context))
+                ):
+                    return self._fail("denied")
             if name in (NAMES[1], GITHUB):
                 source = None
                 if name == GITHUB:
@@ -653,7 +824,23 @@ class Main(Star):
                     return self._fail("job_closed")
                 if guard and await guard(NAMES[2], context):
                     return self._fail("denied")
-                receipt = job.dialogue.send(args.get("kind"), args.get("message"))
+                keys = inputs.ids(args, "image_ids", 4)
+                media = []
+                if keys:
+                    if len(job.dialogue.media) + len(keys) > 8:
+                        return self._fail("input_size")
+                    bridge = job.bridge
+                    files = await inputs.resolve(
+                        self, turn, event, keys, MAX_STORED_BYTES
+                    )
+                    media = await bridge.inbox(files)
+                    if job.state != "running" or job.dialogue.sealed:
+                        return self._fail("job_closed")
+                    if event.is_admin():
+                        job.restricted = True
+                receipt = job.dialogue.send(
+                    args.get("kind"), args.get("message"), keys, media
+                )
             if name == NAMES[3]:
                 if job.state == "running":
                     job.state = "stopping"
@@ -696,7 +883,36 @@ class Main(Star):
         if not 0 < len(brief) <= s["brief_chars"]:
             raise JobFailure("brief")
         keys = selected(args)
-        key = digest(alias, brief, keys, source.identity() if source else None)
+        images = inputs.ids(args, "image_ids", 4)
+        files = inputs.ids(args, "file_ids", 8)
+        output = (
+            source.output
+            if source
+            else args.get("output", "report")
+            if files or images
+            else ""
+        )
+        run = (
+            source.run_code
+            if source
+            else args.get("run_code", False)
+            if files
+            else True
+        )
+        if ((files or images) and output not in ("files", "report")) or type(
+            run
+        ) is not bool:
+            raise JobFailure("input_ids")
+        key = digest(
+            alias,
+            brief,
+            keys,
+            source.identity() if source else None,
+            images,
+            files,
+            output,
+            run,
+        )
         async with self.gate:
             if (
                 self.closed
@@ -707,6 +923,8 @@ class Main(Star):
             profile = next((p for p in profiles if p.name.casefold() == alias), None)
             if not profile:
                 raise JobFailure("unavailable")
+            if files and not profile.developer:
+                raise JobFailure("input_role")
             if source and not profile.github:
                 raise JobFailure("repo_denied")
             if key in turn.starts:
@@ -743,7 +961,11 @@ class Main(Star):
                 turn.user,
                 turn.scope,
                 profile.name,
-                profile.restricted,
+                profile.restricted or bool((files or images) and event.is_admin()),
+                file_ids=files,
+                image_ids=images,
+                output=output,
+                can_share=turn.can_view,
                 plugins=keys,
                 browser_owner=browser_owner,
                 source=source,
@@ -751,14 +973,15 @@ class Main(Star):
                 native=profile.developer
                 and profile.shell == "auto"
                 and turn.native
-                and (source is None or source.run_code),
+                and run,
                 notice=notice,
                 dialogue=Dialogue(s, notice) if turn.messaging else None,
             )
+            job.bridge = Bridge(self, job, event, profile)
             self.jobs[job.id] = job
             turn.starts[key] = job.id
             task = asyncio.create_task(
-                self._execute(event, job, profile, brief, search, grants),
+                self._execute(event, job, profile, brief, search, grants, turn),
                 name="agent-desk-" + job.id,
             )
             job.task = task
@@ -775,20 +998,46 @@ class Main(Star):
         if job.state != "completed":
             job.release()
 
-    async def _execute(self, event, job, profile, brief, search, grants):
+    async def _execute(self, event, job, profile, brief, search, grants, turn):
         try:
             async with asyncio.timeout(self.settings["task_timeout"]):
-                if profile.developer:
+                if job.file_ids or job.image_ids:
+                    job.phase = "loading_inputs"
+                files = []
+                if job.file_ids:
+                    files = await inputs.resolve(
+                        self, turn, event, job.file_ids, MAX_STORED_BYTES
+                    )
+                if job.image_ids:
+                    media = await inputs.resolve(
+                        self,
+                        turn,
+                        event,
+                        job.image_ids,
+                        MAX_STORED_BYTES,
+                        selected=files,
+                    )
+                    job.bridge.initial = await job.bridge.attach(media)
+                    del media
+                visual_review = job.report_only and not job.file_ids and not job.source
+                if profile.developer and not visual_review:
                     job.workspace = Workspace(self, job, event)
                     if job.source:
                         job.phase = "importing"
                         await job.workspace.import_source()
+                    if job.file_ids:
+                        job.manifest = await disk(
+                            inputs.seed, job.workspace.project, files
+                        )
+                        del files
                 result, shortened = await work(
                     self, event, job, profile, brief, search, grants
                 )
                 if job.workspace:
                     if job.report_only and not job.inspected:
-                        raise JobFailure("repo_unread")
+                        raise JobFailure(
+                            "repo_unread" if job.source else "input_unread"
+                        )
                     if not job.report_only and not job.workspace.project.files:
                         job.report, job.shortened = result, shortened
                         raise JobFailure("no_export")

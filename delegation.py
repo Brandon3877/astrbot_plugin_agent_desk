@@ -281,6 +281,8 @@ class DelegatedTool(FunctionTool):
             if isinstance(result, CallToolResult):
                 if g.plugin == BROWSER and not result.isError:
                     job.observed = True
+                if job.bridge:
+                    return await job.bridge.capture(result)
                 return result
             if result is None:
                 return msg(s, "no_output")
