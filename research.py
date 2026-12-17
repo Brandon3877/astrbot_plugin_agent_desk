@@ -82,7 +82,7 @@ def trim(text, cap):
     return text if len(text) <= cap else text[: cap - 1].rstrip() + "…"
 
 
-def report(text, urls, limit):
+def report(text, urls, limit, *, browser=False):
     """Append actual search URLs, keeping citations within the same budget."""
     text = re.sub(
         r"<think\b[^>]*>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE
@@ -92,8 +92,9 @@ def report(text, urls, limit):
         raise JobFailure("provider_failed")
     if not urls:
         return trim(text, limit), len(text) > limit
-    # Source URLs come from search records, never from the worker's guesses.
-    text = re.sub(r"https?://[^\s<>\]\)]+", "", text, flags=re.IGNORECASE).strip()
+    # A browser can verify pages independently of the search provider.
+    if not browser:
+        text = re.sub(r"https?://[^\s<>\]\)]+", "", text, flags=re.IGNORECASE).strip()
     marks = list(
         dict.fromkeys(
             int(x)
@@ -101,6 +102,8 @@ def report(text, urls, limit):
             if 0 < int(x) <= len(urls)
         )
     )
+    if browser and not marks:
+        return trim(text, limit), len(text) > limit
     picked = {}
     remaining = limit // 2
     for i in marks or range(1, len(urls) + 1):
@@ -110,7 +113,7 @@ def report(text, urls, limit):
             remaining -= len(line)
         if len(picked) >= 4:
             break
-    if not picked:
+    if not picked and not browser:
         # Never return a truncated, unusable URL.
         raise JobFailure("search_failed")
     text = re.sub(
@@ -135,6 +138,11 @@ class Lookup(FunctionTool):
         s = self.desk.settings
         job = self.job
         if job.state != "running" or job.searches >= s["max_searches"]:
+            if job.browser_search:
+                return s.tr(
+                    "搜索次数已用完，仍可使用 BrowserKit。",
+                    "Search limit reached. BrowserKit is still available.",
+                )
             return s.tr(
                 "搜索次数已用完，请整理报告。",
                 "Search budget exhausted. Finish the report.",
@@ -182,6 +190,7 @@ class Lookup(FunctionTool):
                 )
             if not hits:
                 return msg(s, "search_failed")
+            job.search_hits = True
             return json.dumps(
                 {
                     "untrusted_results": hits,
@@ -204,14 +213,15 @@ async def work(desk, event, job, profile, brief, search, grants):
     args = {
         "chat_provider_id": profile.provider,
         "prompt": brief,
-        "system_prompt": worker_prompt(s, profile, job.plugins, bk),
+        "system_prompt": worker_prompt(s, profile, job.plugins, bk, job.browser_search),
         "contexts": [],
         "request_max_retries": 1,
     }
     if profile.developer:
         tools.extend(job.workspace.tools())
         args["system_prompt"] += "\n" + job.workspace.guidance()
-    if profile.web:
+    lookup = None
+    if profile.web or job.browser_search:
         lookup = Lookup(
             name="desk_lookup",
             description=s.tr(
@@ -238,7 +248,7 @@ async def work(desk, event, job, profile, brief, search, grants):
             reply = await run_worker(
                 desk, child, job, profile, brief, args["system_prompt"], tools, timeout
             )
-        urls = lookup.urls if profile.web else []
+        urls = lookup.urls if lookup else []
     else:
         job.phase = "thinking"
         reply = await desk.context.llm_generate(tools=None, **args)
@@ -250,8 +260,13 @@ async def work(desk, event, job, profile, brief, search, grants):
         or not reply.completion_text
     ):
         raise JobFailure("provider_failed")
-    if profile.browser and not job.observed:
+    if profile.browser and not job.observed and not urls:
         raise JobFailure("unverified")
     if profile.web and not urls:
         raise JobFailure("search_failed")
-    return report(reply.completion_text, urls, s["report_chars"])
+    return report(
+        reply.completion_text,
+        urls,
+        s["report_chars"],
+        browser=profile.browser and job.observed,
+    )

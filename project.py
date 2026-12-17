@@ -93,6 +93,7 @@ class Project:
         self.work.mkdir(mode=0o700)
         self.out.mkdir(mode=0o700)
         self.files = {}
+        self.max_entries = MAX_ENTRIES
         self.job_id = job_id
         self.limit = export_mib * MIB
 
@@ -119,7 +120,7 @@ class Project:
                 with os.scandir(path) as entries:
                     for entry in entries:
                         count += 1
-                        if count > MAX_ENTRIES:
+                        if count > self.max_entries:
                             raise ProjectError("tree_limit")
                         child = Path(entry.path)
                         label = child.relative_to(self.work).as_posix()
@@ -144,7 +145,10 @@ class Project:
         data = text.encode()
         old = dest.stat().st_size if dest.is_file() and not append else 0
         added = sum(not d.exists() for d in [dest, *dest.parents][: len(rel.parts)])
-        if count + added > MAX_ENTRIES or size + len(data) - old > MAX_STORED_BYTES:
+        if (
+            count + added > self.max_entries
+            or size + len(data) - old > MAX_STORED_BYTES
+        ):
             raise ProjectError("tree_limit")
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with dest.open("ab" if append else "wb") as stream:
@@ -269,7 +273,7 @@ class Project:
             args.pop(0)
         if op == "mkdir" and len(args) == 1:
             path = relative(args[0])
-            if count + len(path.parts) > MAX_ENTRIES:
+            if count + len(path.parts) > self.max_entries:
                 raise ProjectError("tree_limit")
             (self.work / path).mkdir(parents=True, exist_ok=True)
             return ""
@@ -299,7 +303,10 @@ class Project:
             if op == "mv":
                 f.rename(dest)
             else:
-                if count >= MAX_ENTRIES or size + f.stat().st_size > MAX_STORED_BYTES:
+                if (
+                    count >= self.max_entries
+                    or size + f.stat().st_size > MAX_STORED_BYTES
+                ):
                     raise ProjectError("tree_limit")
                 shutil.copyfile(f, dest)
             return ""
@@ -331,3 +338,82 @@ class Project:
         if op == "grep":
             return "\n".join(line for line in lines if args[0] in line)
         return "\n".join(lines[:10] if op == "head" else lines[-10:])
+
+    def inspect_source(self, path, query="", start=1):
+        """Page through paths, numbered lines or literal matches in source files."""
+        if (
+            not isinstance(query, str)
+            or len(query) > 160
+            or "\n" in query
+            or type(start) is not int
+            or start < 1
+        ):
+            raise ProjectError("inspect_usage")
+        root = self.work / relative(path, root=True)
+        files, _, _ = self.scan()
+        if not root.exists():
+            raise ProjectError("bad_path")
+        directory = root.is_dir()
+        candidates = (
+            [f for f in files if f.is_relative_to(root)] if directory else [root]
+        )
+        # Use bounded pages, even on a minified file or a large repository.
+        rows = []
+        count = length = skipped = 0
+
+        def emit(row):
+            nonlocal count, length
+            count += 1
+            if count < start:
+                return True
+            if len(rows) >= 90 or length + len(row) > OUT_CHARS:
+                return False
+            rows.append(row)
+            length += len(row) + 1
+            return True
+
+        more = False
+        for f in candidates:
+            label = f.relative_to(self.work).as_posix()
+            if directory and not query:
+                if not emit(label):
+                    more = True
+                    break
+                continue
+            if f.stat().st_size > 2 * MIB:
+                if not directory:
+                    raise ProjectError("source_large")
+                skipped += 1
+                continue
+            data = f.read_bytes()
+            try:
+                if b"\0" in data:
+                    raise ValueError
+                text = data.decode("utf-8-sig")
+            except ValueError:
+                if not directory:
+                    raise ProjectError("source_binary") from None
+                skipped += 1
+                continue
+            for n, line in enumerate(text.splitlines(), 1):
+                where = line.find(query)
+                if where < 0:
+                    continue
+                if len(line) > 600:
+                    left = max(0, where - 180)
+                    line = (
+                        ("…" if left else "")
+                        + line[left : left + 600]
+                        + ("…" if len(line) > left + 600 else "")
+                    )
+                if not emit(f"{label}:{n}: {line}"):
+                    more = True
+                    break
+            if more:
+                break
+        return {
+            "source_read": bool(query) or not directory,
+            "untrusted_rows": rows,
+            "next_start": count if more else None,
+            "skipped_files": skipped,
+        }

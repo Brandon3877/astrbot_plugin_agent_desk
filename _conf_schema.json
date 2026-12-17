@@ -76,7 +76,7 @@
       },
       "research": {
         "name": "联网研究员 / Web researcher",
-        "hint": "使用当前会话的内置搜索。Uses this chat’s built-in search.",
+        "hint": "仅使用当前聊天授权的内置网页搜索，不授予浏览器或第三方插件。Built-in web search only. No browser or third-party plugins.",
         "display_item": "alias",
         "items": {
           "enabled": {
@@ -108,18 +108,6 @@
             "description": "角色指令 / Agent instructions",
             "default": "",
             "hint": "只交给该角色。请勿填写密钥。Sent to this worker only. Keep secrets out."
-          },
-          "allowed_plugins": {
-            "type": "list",
-            "description": "可选插件 ID / Allowed plugin IDs",
-            "default": [],
-            "hint": "每行填一个插件的 metadata.yaml 中的 name。留空不授予插件。主模型每次只选择所需插件。One manifest name per entry. Empty grants none. The parent selects a subset per task."
-          },
-          "allowed_tools": {
-            "type": "list",
-            "description": "限制工具名 / Restrict tool names",
-            "default": [],
-            "hint": "留空允许所选插件本轮可用的工具。填写后仅允许列出的工具，每项一个完整工具名。Leave empty for all eligible tools in selected plugins, or list exact tool names to narrow access."
           },
           "admin_only": {
             "type": "bool",
@@ -181,6 +169,12 @@
             "type": "bool",
             "description": "仅管理员可用 / Admins only",
             "default": false
+          },
+          "browser_search": {
+            "type": "bool",
+            "description": "允许同时使用内置搜索 / Allow built-in web search",
+            "default": true,
+            "hint": "当前对话启用并授权内置搜索后，浏览员可自行选择搜索、浏览或结合使用。If enabled and authorized in this chat, the operator can search, browse or combine both."
           }
         }
       },
@@ -245,6 +239,12 @@
               "portable"
             ],
             "hint": "auto 在 Linux 上满足 AstrBot 本地执行权限并通过隔离检测时启用离线沙箱，否则使用内置文件命令。portable 始终只使用内置命令。Auto uses an offline Linux sandbox when AstrBot Local execution is allowed and isolation works. Otherwise only built-in file commands are available. Portable always uses built-ins."
+          },
+          "github_import": {
+            "type": "bool",
+            "description": "允许导入公开 GitHub 仓库 / Import public GitHub repositories",
+            "default": true,
+            "hint": "由主模型指定仓库、版本和目录。只下载公开快照，默认静态分析。The parent selects a repository, revision and folder. Public snapshots only. Static review by default."
           }
         }
       }
@@ -254,7 +254,7 @@
     "type": "string",
     "description": "联网检索方式 / Web search routing",
     "default": "prefer",
-    "hint": "prefer 优先委派，delegated 有可用研究员时仅向其提供内置搜索，optional 自由选择。prefer favors researchers, delegated reserves built-in web search for available researchers, optional leaves the choice to the parent.",
+    "hint": "prefer 优先委派，delegated 有可用搜索角色时将内置搜索交给子智能体，optional 自由选择。Prefer workers, reserve built-in search for eligible workers, or leave the choice to the parent.",
     "options": [
       "prefer",
       "delegated",
@@ -321,9 +321,9 @@
   },
   "max_searches": {
     "type": "int",
-    "description": "每个研究任务的搜索上限 / Searches per research task",
+    "description": "每项任务的内置搜索上限 / Built-in searches per task",
     "default": 3,
-    "hint": "仅统计研究员的内置搜索。Applies to built-in researcher searches.",
+    "hint": "研究员和浏览员各任务单独计数。浏览器操作另计。Applies to each researcher or browser job separately. Browser actions do not consume searches.",
     "slider": {
       "min": 1,
       "max": 6,

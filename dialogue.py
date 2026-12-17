@@ -259,6 +259,7 @@ class WorkerRunner(ToolLoopAgentRunner):
         ch = self.channel
         if (
             self.job.workspace
+            and not self.job.report_only
             and self.job.workspace_steps
             and not self.job.workspace.project.files
             and not self.export_reminded

@@ -32,6 +32,8 @@ class Profile:
     tools: tuple[str, ...]
     developer: bool
     shell: str
+    browser_search: bool = False
+    github: bool = False
 
 
 def entries(value):
@@ -76,9 +78,11 @@ class Settings:
             plugins = entries(
                 r.get("allowed_plugins", [BROWSER] if role == "browser" else [])
             )
+            if role == "research":
+                plugins = ()
             if role == "browser" and plugins == ():
                 plugins = (BROWSER,)
-            tools = entries(r.get("allowed_tools", []))
+            tools = () if role == "research" else entries(r.get("allowed_tools", []))
             if (
                 plugins is None
                 or tools is None
@@ -102,6 +106,8 @@ class Settings:
                 tools,
                 role == "developer",
                 "auto" if r.get("workspace_shell", "auto") == "auto" else "portable",
+                role == "browser" and r.get("browser_search", True) is True,
+                role == "developer" and r.get("github_import", True) is True,
             )
 
     def __getitem__(self, key):

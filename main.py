@@ -31,7 +31,18 @@ from .delegation import (
     still_visible,
 )
 from .dialogue import Dialogue, JobNotice
-from .language import MAX_WATCH, NAMES, SEND_FILE, WAIT_ANY, guide, msg, public, schema
+from .github import Source
+from .language import (
+    GITHUB,
+    MAX_WATCH,
+    NAMES,
+    SEND_FILE,
+    WAIT_ANY,
+    guide,
+    msg,
+    public,
+    schema,
+)
 from .policy import BROWSER, Settings, clean, digest
 from .research import configured_search, search_for, work
 from .workspace import Workspace, disk, shell_access
@@ -62,6 +73,7 @@ class Turn:
     search: Any = None
     messaging: bool = False
     native: bool = False
+    github: bool = False
 
     @property
     def func_tool(self):
@@ -98,9 +110,19 @@ class Job:
     native: bool = False
     workspace: Any = None
     workspace_steps: int = 0
+    source: Source | None = None
+    snapshot: dict | None = None
+    inspected: bool = False
+    browser_search: bool = False
+    search_hits: bool = False
+
     project: Any = None
     sending: int = 0
     retired: bool = False
+
+    @property
+    def report_only(self):
+        return self.source is not None and self.source.output == "report"
 
     def release(self):
         self.retired = True
@@ -257,6 +279,17 @@ class Main(Star):
             turn.search = search
             if any(p.developer and p.shell == "auto" for p in roster):
                 turn.native = await shell_access(self, event)
+            turn.github = (
+                GITHUB in available
+                and NAMES[1] in available
+                and NAMES[2] in available
+                and any(p.github for p in roster)
+            )
+            if not turn.github and GITHUB in available:
+                req.func_tool = ToolSet(
+                    [t for t in req.func_tool.tools if t.name != GITHUB]
+                )
+                available.discard(GITHUB)
         if not usable or not roster or NAMES[2] not in available:
             # Do not register a task the model cannot retrieve. Status/cancel
             # remain usable when an already running worker becomes unavailable.
@@ -269,7 +302,11 @@ class Main(Star):
             return
         event.set_extra(KEY, turn)
         if roster and NAMES[1] in available and NAMES[2] in available:
-            if s.routing == "delegated" and search and any(p.web for p in roster):
+            if (
+                s.routing == "delegated"
+                and search
+                and any(p.web or p.browser_search for p in roster)
+            ):
                 # Preserve only the search object already granted to this request.
                 # Do not change a shared tool, its active flag or another chat.
                 from astrbot.core.astr_main_agent import WEB_SEARCH_CITATION_PROMPT
@@ -293,7 +330,14 @@ class Main(Star):
             note = guide(
                 s,
                 [
-                    public(s, p, choices(self, event, turn, p), native=turn.native)
+                    public(
+                        s,
+                        p,
+                        choices(self, event, turn, p),
+                        native=turn.native,
+                        search=bool(search),
+                        github=turn.github,
+                    )
                     for p in roster
                 ],
                 turn.messaging,
@@ -335,6 +379,13 @@ class Main(Star):
                 obj["file_count"] = len(job.project.files)
             else:
                 obj["files"] = [a.info() for a in job.project.files.values()]
+        if job.snapshot:
+            obj["github"] = job.snapshot
+            obj["output"] = job.source.output
+            obj["sandbox_enabled"] = job.native
+        if job.browser_search:
+            obj["browser_action_confirmed"] = job.observed
+            obj["search_results_found"] = job.search_hits
         if job.workspace_steps:
             obj["workspace_steps"] = job.workspace_steps
         if job.plugins:
@@ -354,6 +405,8 @@ class Main(Star):
             if state == "running" and job.dialogue and job.dialogue.pending:
                 prompt = "reply_needed"
             obj["message"] = msg(self.settings, prompt)
+            if state == "completed" and job.browser_search and not job.observed:
+                obj["message"] = msg(self.settings, "snippets_only")
             if state == "completed" or job.error == "no_export":
                 obj["report"] = job.report
                 if job.shortened:
@@ -537,7 +590,7 @@ class Main(Star):
             if name == SEND_FILE:
                 return await self._send_file(turn, context, args, guard)
             if name == NAMES[0]:
-                profiles, _ = self._roster(event, turn)
+                profiles, search = self._roster(event, turn)
                 recent = [
                     self._info(j, summary=True)
                     for j in reversed(list(self.jobs.values()))
@@ -550,6 +603,8 @@ class Main(Star):
                             p,
                             choices(self, event, turn, p),
                             detail=True,
+                            search=bool(search),
+                            github=turn.github,
                             native=turn.native,
                         )
                         for p in profiles
@@ -566,8 +621,21 @@ class Main(Star):
                 return await self._wait_any(
                     turn, context, args.get("job_ids", []), wait, guard
                 )
-            if name == NAMES[1]:
-                admission = asyncio.create_task(self._submit(turn, event, args))
+            if name in (NAMES[1], GITHUB):
+                source = None
+                if name == GITHUB:
+                    if not turn.github:
+                        return self._fail("denied")
+                    for dep in (NAMES[1], NAMES[2]):
+                        tool = turn.request.func_tool.get_tool(dep)
+                        if (
+                            not tool
+                            or not tool.active
+                            or (guard and await guard(dep, context))
+                        ):
+                            return self._fail("denied")
+                    source = Source.parse(args)
+                admission = asyncio.create_task(self._submit(turn, event, args, source))
                 try:
                     job = await asyncio.shield(admission)
                 except asyncio.CancelledError:
@@ -621,14 +689,14 @@ class Main(Star):
             logger.error("Agent Desk tool failure: %s", type(exc).__name__)
             return self._fail("internal")
 
-    async def _submit(self, turn, event, args):
+    async def _submit(self, turn, event, args, source=None):
         s = self.settings
         brief = clean(args.get("brief"))
         alias = clean(args.get("agent")).casefold()
         if not 0 < len(brief) <= s["brief_chars"]:
             raise JobFailure("brief")
         keys = selected(args)
-        key = digest(alias, brief, keys)
+        key = digest(alias, brief, keys, source.identity() if source else None)
         async with self.gate:
             if (
                 self.closed
@@ -639,6 +707,8 @@ class Main(Star):
             profile = next((p for p in profiles if p.name.casefold() == alias), None)
             if not profile:
                 raise JobFailure("unavailable")
+            if source and not profile.github:
+                raise JobFailure("repo_denied")
             if key in turn.starts:
                 job = self.jobs.get(turn.starts[key])
                 if not job:
@@ -676,7 +746,12 @@ class Main(Star):
                 profile.restricted,
                 plugins=keys,
                 browser_owner=browser_owner,
-                native=profile.developer and profile.shell == "auto" and turn.native,
+                source=source,
+                browser_search=bool(profile.browser_search and search),
+                native=profile.developer
+                and profile.shell == "auto"
+                and turn.native
+                and (source is None or source.run_code),
                 notice=notice,
                 dialogue=Dialogue(s, notice) if turn.messaging else None,
             )
@@ -705,15 +780,21 @@ class Main(Star):
             async with asyncio.timeout(self.settings["task_timeout"]):
                 if profile.developer:
                     job.workspace = Workspace(self, job, event)
+                    if job.source:
+                        job.phase = "importing"
+                        await job.workspace.import_source()
                 result, shortened = await work(
                     self, event, job, profile, brief, search, grants
                 )
                 if job.workspace:
-                    if not job.workspace.project.files:
+                    if job.report_only and not job.inspected:
+                        raise JobFailure("repo_unread")
+                    if not job.report_only and not job.workspace.project.files:
                         job.report, job.shortened = result, shortened
                         raise JobFailure("no_export")
                     await job.workspace.finish(True)
-                    job.project = job.workspace.project
+                    if job.workspace.project.files:
+                        job.project = job.workspace.project
                     job.workspace = None
             if job.state != "running":
                 job.finish("cancelled")
@@ -776,13 +857,19 @@ class Main(Star):
                     if native
                     else s.tr("内置文件命令", "Portable file commands")
                 )
+            if p.github:
+                status += " · " + s.tr(
+                    "可导入公开 GitHub 仓库", "Public GitHub imports enabled"
+                )
+            if p.browser_search:
+                status += " · " + s.tr("可按需检索", "Optional built-in search")
             lines.append(f"{p.name} · {label} · {status}")
         if s.issues:
             lines.append(
                 s.tr("无效或重名的已启用项序号 ", "Invalid or duplicate enabled rows ")
                 + str(s.issues)
             )
-        if any(p.web for p in s.profiles.values()):
+        if any(p.web or p.browser_search for p in s.profiles.values()):
             engine = configured_search(self.context, event)
             if engine:
                 lines.append(
