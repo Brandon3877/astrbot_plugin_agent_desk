@@ -1,0 +1,400 @@
+{
+  "language": {
+    "type": "string",
+    "description": "指引语言 / Instruction language",
+    "default": "简体中文",
+    "hint": "控制工具、角色指引和管理反馈。Controls tool guidance, worker prompts and admin replies.",
+    "options": [
+      "简体中文",
+      "English"
+    ]
+  },
+  "enabled": {
+    "type": "bool",
+    "description": "启用分工 / Enable delegation",
+    "default": true
+  },
+  "agents": {
+    "type": "template_list",
+    "description": "子智能体 / Subagents",
+    "default": [],
+    "hint": "添加角色后选择已有模型。同一模型可承担多个角色。Add roles and select existing models. A model may serve several roles.",
+    "templates": {
+      "analyst": {
+        "name": "分析员 / Analyst",
+        "hint": "独立分析、写作或复核。Independent reasoning, drafting or review.",
+        "display_item": "alias",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用 / Enabled",
+            "default": true
+          },
+          "alias": {
+            "type": "string",
+            "description": "调用名 / Agent name",
+            "default": "analyst",
+            "hint": "各角色名称需唯一。可用中英文、数字、下划线和短横线，最长 32 字。Unique name, up to 32 letters, digits, underscores or hyphens."
+          },
+          "provider_id": {
+            "type": "string",
+            "description": "聊天模型 / Chat provider",
+            "default": "",
+            "hint": "选择 AstrBot 已配置的聊天模型。Choose a chat provider already configured in AstrBot.",
+            "_special": "select_provider"
+          },
+          "description": {
+            "type": "string",
+            "description": "适用任务 / When to delegate",
+            "default": "",
+            "hint": "主模型可见，建议写清专长。留空使用默认介绍。Shown to the parent. Describe the specialty, or leave blank for the default."
+          },
+          "instructions": {
+            "type": "text",
+            "description": "角色指令 / Agent instructions",
+            "default": "",
+            "hint": "只交给该角色。请勿填写密钥。Sent to this worker only. Keep secrets out."
+          },
+          "allowed_plugins": {
+            "type": "list",
+            "description": "可选插件 ID / Allowed plugin IDs",
+            "default": [],
+            "hint": "每行填一个插件的 metadata.yaml 中的 name。留空不授予插件。主模型每次只选择所需插件。One manifest name per entry. Empty grants none. The parent selects a subset per task."
+          },
+          "allowed_tools": {
+            "type": "list",
+            "description": "限制工具名 / Restrict tool names",
+            "default": [],
+            "hint": "留空允许所选插件本轮可用的工具。填写后仅允许列出的工具，每项一个完整工具名。Leave empty for all eligible tools in selected plugins, or list exact tool names to narrow access."
+          },
+          "admin_only": {
+            "type": "bool",
+            "description": "仅管理员可用 / Admins only",
+            "default": false
+          }
+        }
+      },
+      "research": {
+        "name": "联网研究员 / Web researcher",
+        "hint": "仅使用当前聊天授权的内置网页搜索，不授予浏览器或第三方插件。Built-in web search only. No browser or third-party plugins.",
+        "display_item": "alias",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用 / Enabled",
+            "default": true
+          },
+          "alias": {
+            "type": "string",
+            "description": "调用名 / Agent name",
+            "default": "research",
+            "hint": "各角色名称需唯一。可用中英文、数字、下划线和短横线，最长 32 字。Unique name, up to 32 letters, digits, underscores or hyphens."
+          },
+          "provider_id": {
+            "type": "string",
+            "description": "聊天模型 / Chat provider",
+            "default": "",
+            "hint": "选择 AstrBot 已配置的聊天模型。Choose a chat provider already configured in AstrBot.",
+            "_special": "select_provider"
+          },
+          "description": {
+            "type": "string",
+            "description": "适用任务 / When to delegate",
+            "default": "",
+            "hint": "主模型可见，建议写清专长。留空使用默认介绍。Shown to the parent. Describe the specialty, or leave blank for the default."
+          },
+          "instructions": {
+            "type": "text",
+            "description": "角色指令 / Agent instructions",
+            "default": "",
+            "hint": "只交给该角色。请勿填写密钥。Sent to this worker only. Keep secrets out."
+          },
+          "admin_only": {
+            "type": "bool",
+            "description": "仅管理员可用 / Admins only",
+            "default": false
+          }
+        }
+      },
+      "browser": {
+        "name": "浏览员 / Browser operator",
+        "hint": "通过 BrowserKit 打开网页、阅读和操作。Use BrowserKit for live pages and interactions.",
+        "display_item": "alias",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用 / Enabled",
+            "default": true
+          },
+          "alias": {
+            "type": "string",
+            "description": "调用名 / Agent name",
+            "default": "browser",
+            "hint": "各角色名称需唯一。可用中英文、数字、下划线和短横线，最长 32 字。Unique name, up to 32 letters, digits, underscores or hyphens."
+          },
+          "provider_id": {
+            "type": "string",
+            "description": "聊天模型 / Chat provider",
+            "default": "",
+            "hint": "选择 AstrBot 已配置的聊天模型。Choose a chat provider already configured in AstrBot.",
+            "_special": "select_provider"
+          },
+          "description": {
+            "type": "string",
+            "description": "适用任务 / When to delegate",
+            "default": "",
+            "hint": "主模型可见，建议写清专长。留空使用默认介绍。Shown to the parent. Describe the specialty, or leave blank for the default."
+          },
+          "instructions": {
+            "type": "text",
+            "description": "角色指令 / Agent instructions",
+            "default": "",
+            "hint": "只交给该角色。请勿填写密钥。Sent to this worker only. Keep secrets out."
+          },
+          "allowed_plugins": {
+            "type": "list",
+            "description": "可选插件 ID / Allowed plugin IDs",
+            "default": [
+              "astrbot_plugin_browserkit"
+            ],
+            "hint": "默认包含 astrbot_plugin_browserkit。添加其他插件时请保留该项。BrowserKit is included by default. Keep it when adding other plugin IDs."
+          },
+          "allowed_tools": {
+            "type": "list",
+            "description": "限制工具名 / Restrict tool names",
+            "default": [],
+            "hint": "留空允许所选插件本轮可用的工具。填写后仅允许列出的工具，每项一个完整工具名。Leave empty for all eligible tools in selected plugins, or list exact tool names to narrow access."
+          },
+          "admin_only": {
+            "type": "bool",
+            "description": "仅管理员可用 / Admins only",
+            "default": false
+          },
+          "browser_search": {
+            "type": "bool",
+            "description": "允许同时使用内置搜索 / Allow built-in web search",
+            "default": true,
+            "hint": "当前对话启用并授权内置搜索后，浏览员可自行选择搜索、浏览或结合使用。If enabled and authorized in this chat, the operator can search, browse or combine both."
+          }
+        }
+      },
+      "developer": {
+        "name": "开发员 / Developer",
+        "hint": "每项任务拥有独立的临时工作区，可编辑、检查和打包文件，由主模型决定是否发送。A private temporary workspace per task. Build, check and package files for the parent to deliver.",
+        "display_item": "alias",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "启用 / Enabled",
+            "default": true
+          },
+          "alias": {
+            "type": "string",
+            "description": "调用名 / Agent name",
+            "default": "developer",
+            "hint": "各角色名称需唯一。可用中英文、数字、下划线和短横线，最长 32 字。Unique name, up to 32 letters, digits, underscores or hyphens."
+          },
+          "provider_id": {
+            "type": "string",
+            "description": "聊天模型 / Chat provider",
+            "default": "",
+            "hint": "选择 AstrBot 已配置的聊天模型。Choose a chat provider already configured in AstrBot.",
+            "_special": "select_provider"
+          },
+          "description": {
+            "type": "string",
+            "description": "适用任务 / When to delegate",
+            "default": "",
+            "hint": "主模型可见，建议写清专长。留空使用默认介绍。Shown to the parent. Describe the specialty, or leave blank for the default."
+          },
+          "instructions": {
+            "type": "text",
+            "description": "角色指令 / Agent instructions",
+            "default": "",
+            "hint": "只交给该角色。请勿填写密钥。Sent to this worker only. Keep secrets out."
+          },
+          "allowed_plugins": {
+            "type": "list",
+            "description": "可选插件 ID / Allowed plugin IDs",
+            "default": [],
+            "hint": "每行填一个插件的 metadata.yaml 中的 name。留空不授予插件。主模型每次只选择所需插件。One manifest name per entry. Empty grants none. The parent selects a subset per task."
+          },
+          "allowed_tools": {
+            "type": "list",
+            "description": "限制工具名 / Restrict tool names",
+            "default": [],
+            "hint": "留空允许所选插件本轮可用的工具。填写后仅允许列出的工具，每项一个完整工具名。Leave empty for all eligible tools in selected plugins, or list exact tool names to narrow access."
+          },
+          "admin_only": {
+            "type": "bool",
+            "description": "仅管理员可用 / Admins only",
+            "default": false,
+            "hint": "新建开发员默认向所有成员开放。开启后仅管理员可委派，工作区执行权限仍由 AstrBot 单独检查。New developers are open to members. Enable to limit delegation to admins. AstrBot checks execution permissions separately."
+          },
+          "workspace_shell": {
+            "type": "string",
+            "description": "工作区命令行 / Workspace command line",
+            "default": "auto",
+            "options": [
+              "auto",
+              "portable"
+            ],
+            "hint": "auto 在 Linux 上满足 AstrBot 本地执行权限并通过隔离检测时启用离线沙箱，否则使用内置文件命令。portable 始终只使用内置命令。Auto uses an offline Linux sandbox when AstrBot Local execution is allowed and isolation works. Otherwise only built-in file commands are available. Portable always uses built-ins."
+          },
+          "github_import": {
+            "type": "bool",
+            "description": "允许导入公开 GitHub 仓库 / Import public GitHub repositories",
+            "default": true,
+            "hint": "由主模型指定仓库、版本和目录。只下载公开快照，默认静态分析。The parent selects a repository, revision and folder. Public snapshots only. Static review by default."
+          }
+        }
+      }
+    }
+  },
+  "web_routing": {
+    "type": "string",
+    "description": "联网检索方式 / Web search routing",
+    "default": "prefer",
+    "hint": "prefer 优先委派，optional 自由选择。delegated 将内置搜索保留给已配置的搜索角色，成员无权委派时也不切回主模型。Prefer or allow delegation. In delegated mode a configured search route stays reserved even if the sender lacks access.",
+    "options": [
+      "prefer",
+      "delegated",
+      "optional"
+    ]
+  },
+  "messaging": {
+    "type": "bool",
+    "description": "主模型与子智能体双向消息 / Parent–worker messaging",
+    "default": true,
+    "hint": "允许在任务运行中提问、答复和调整方向。人格需允许 desk_message 与 desk_status。Enable questions, replies and redirection during work. Allow desk_message and desk_status in the persona."
+  },
+  "clarification_wait": {
+    "type": "int",
+    "description": "等待澄清的最长时间（秒） / Clarification grace period (seconds)",
+    "default": 30,
+    "hint": "仅当子智能体已做完独立工作并有未答问题时等待，计入总时限。0 表示不额外等待。Only wait when independent work is finished and a question is open. Counts toward the deadline. Set 0 for no extra wait.",
+    "slider": {
+      "min": 0,
+      "max": 120,
+      "step": 1
+    }
+  },
+  "per_turn": {
+    "type": "int",
+    "description": "每条消息的委派上限 / Tasks per incoming message",
+    "default": 3,
+    "slider": {
+      "min": 1,
+      "max": 10,
+      "step": 1
+    }
+  },
+  "parallel_user": {
+    "type": "int",
+    "description": "每人同时运行上限 / Concurrent tasks per user",
+    "default": 2,
+    "slider": {
+      "min": 1,
+      "max": 8,
+      "step": 1
+    }
+  },
+  "parallel_total": {
+    "type": "int",
+    "description": "全局同时运行上限 / Concurrent tasks across the bot",
+    "default": 6,
+    "slider": {
+      "min": 1,
+      "max": 30,
+      "step": 1
+    }
+  },
+  "browser_routing": {
+    "type": "string",
+    "description": "浏览器分工 / BrowserKit routing",
+    "default": "delegated",
+    "hint": "有浏览员时，delegated 仅交给子智能体，成员无权委派时也不切回主模型。prefer 优先委派，optional 自由选择。Delegated reserves BrowserKit even if the sender lacks access. Prefer favors delegation. Optional leaves the choice to the parent.",
+    "options": [
+      "delegated",
+      "prefer",
+      "optional"
+    ]
+  },
+  "max_searches": {
+    "type": "int",
+    "description": "每项任务的内置搜索上限 / Built-in searches per task",
+    "default": 3,
+    "hint": "研究员和浏览员各任务单独计数。浏览器操作另计。Applies to each researcher or browser job separately. Browser actions do not consume searches.",
+    "slider": {
+      "min": 1,
+      "max": 6,
+      "step": 1
+    }
+  },
+  "task_timeout": {
+    "type": "int",
+    "description": "任务总时限（秒） / Task deadline (seconds)",
+    "default": 180,
+    "hint": "包括模型、工具与检索时间，查询进度不会重置。Includes model, tool and search time. Checking progress does not reset it.",
+    "slider": {
+      "min": 15,
+      "max": 900,
+      "step": 1
+    }
+  },
+  "brief_chars": {
+    "type": "int",
+    "description": "任务说明字数上限 / Maximum brief characters",
+    "default": 6000,
+    "slider": {
+      "min": 256,
+      "max": 24000,
+      "step": 1
+    }
+  },
+  "report_chars": {
+    "type": "int",
+    "description": "报告字数上限（含链接） / Maximum report characters including links",
+    "default": 1800,
+    "hint": "只限制返回主模型的报告，不能限制模型费用。Bounds the returned report. Provider charges may vary.",
+    "slider": {
+      "min": 400,
+      "max": 6000,
+      "step": 1
+    }
+  },
+  "retention": {
+    "type": "int",
+    "description": "结果保留时间（分钟） / Result retention (minutes)",
+    "default": 30,
+    "hint": "从收到附件或任务结束起分别计时。重载时清空。Applies from attachment arrival or job completion, respectively. Reload clears stored results and inputs.",
+    "slider": {
+      "min": 1,
+      "max": 240,
+      "step": 1
+    }
+  },
+  "export_mib": {
+    "type": "int",
+    "description": "每项开发任务的交付总大小（MiB） / Total deliverables per job (MiB)",
+    "default": 8,
+    "slider": {
+      "min": 1,
+      "max": 32,
+      "step": 1
+    },
+    "hint": "单文件或目录 ZIP 均按实际导出大小计算。平台可能另有限制。Counts files and generated ZIPs by output size. Platform limits may also apply."
+  },
+  "remember_uploads": {
+    "type": "bool",
+    "default": true,
+    "description": "接收单独上传的文件 / Remember standalone uploads",
+    "hint": "有可用开发员时，为同一用户暂存单独发送的文件，便于下一条消息选取。Keep standalone file uploads for the same sender's next request when a developer is available."
+  },
+  "local_inputs": {
+    "type": "bool",
+    "default": false,
+    "description": "允许选择 AstrBot 本地工作区文件 / Allow local workspace inputs",
+    "hint": "需启用 AstrBot Local 且主模型可读取当前工作区。只允许 workspace: 相对路径，不接受任意主机路径。Requires Local and the parent’s authorized file reader. Only workspace: relative paths are accepted."
+  }
+}
